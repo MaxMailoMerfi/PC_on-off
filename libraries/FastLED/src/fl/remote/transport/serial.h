@@ -177,7 +177,15 @@ createSerialRequestSource(const char* prefix = "") FL_NO_EXCEPT {
 
         // Single copy when parsing JSON (unavoidable - JSON needs owned string)
         fl::string input(view);
-        return fl::json::parse(input);
+        fl::json parsed = fl::json::parse(input);
+        if (!parsed.has_value()) {
+            // A request that overflowed the transport's receive buffer arrives
+            // with bytes missing and fails here; say so, then pass it on so
+            // the RPC layer still answers with its invalid-request error
+            // (FastLED #4893).
+            FL_WARN("[RPC] received a malformed " << (static_cast<unsigned>(line->size())) << " byte request; requests larger than the console receive buffer lose bytes");
+        }
+        return parsed;
     };
 }
 
@@ -188,10 +196,19 @@ createSerialRequestSource(const char* prefix = "") FL_NO_EXCEPT {
 inline fl::function<void(const fl::json&)>
 createSerialResponseSink(const char* prefix = "REMOTE: ") FL_NO_EXCEPT {
     return [prefix](const fl::json& response) {
-        // Format and write to serial (no filtering needed - protocol uses flat structure)
+        // Stream the serialized response straight to serial so large
+        // responses (e.g. rpc.discover) never need a contiguous heap buffer
+        // proportional to the document (FastLED #4899).
         SerialWriter serial;
-        fl::string formatted = formatJsonResponse(response, prefix);
-        writeSerialLine(serial, formatted);
+        if (prefix && prefix[0] != '\0') {
+            serial.write(prefix, fl::strlen(prefix));
+        }
+        response.write_to(
+            [](void* ctx, const char* data, fl::size len) {
+                static_cast<SerialWriter*>(ctx)->write(data, len);
+            },
+            &serial);
+        serial.println("");
     };
 }
 

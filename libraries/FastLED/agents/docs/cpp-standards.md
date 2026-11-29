@@ -54,12 +54,123 @@ src/fl/stl/fixed_point/          ← implementation directory
 
 ## Platform Dispatch Headers
 - FastLED uses dispatch headers in `src/platforms/` (e.g., `int.h`, `io_arduino.h`) that route to platform-specific implementations via coarse-to-fine detection. See `src/platforms/README.md` for details.
-- **ESP32: dispatch Arduino-vs-native on capability detection, not `#ifdef ARDUINO`.** Ask "is the ESP-IDF driver header available" (`FL_HAS_INCLUDE("driver/gpio.h")`), not "is Arduino the active framework" — Arduino-ESP32 bundles the same ESP-IDF drivers, so capability detection picks the IDF-native implementation under both Arduino and bare ESP-IDF, with Arduino APIs reachable only as an explicit opt-in (e.g. `FL_ESP32_SPI_ARDUINO=1`). See `src/platforms/esp/32/ARCHITECTURE.md` → "No Environment Directories (Arduino vs ESP-IDF)" for the full rule, exceptions (platform identification, host-mock selection), and reference implementation (`pin_esp32_native.hpp`). Established by FastLED#3715/#3722.
+- **All ESP32 variants use native SDK APIs, including console I/O.** Select the required SDK capability, such as `FL_HAS_INCLUDE("driver/gpio.h")`. ESP platform source must not include or probe for `Arduino.h`/`WProgram.h`, or include the Arduino serial bridge (`platforms/arduino/io_arduino.hpp`), even in an inactive branch or an optional backend. `EspArduinoHeaderChecker` runs in normal `./lint` and enforces this throughout `src/platforms/esp/`. Application sketches may still include Arduino headers and explicitly use Arduino `Serial`. Framework/chip identification macros and host-mock selection remain valid; they must not select an Arduino device implementation. See `src/platforms/esp/32/ARCHITECTURE.md` → "No Environment Directories (Arduino vs ESP-IDF)".
+- **Keep Arduino UART compatibility narrow.** A version-scoped small C HAL bootstrap may repair initialization with an application-linked Serial object on older cores. Detect that object through an address-only weak reference; do not acquire a strong HardwareSerial dependency or select an Arduino console backend. Heavy Arduino stream and USB class headers remain prohibited.
+- **Keep native console transport ownership explicit.** UART uses the SDK UART driver; hardware USB Serial/JTAG uses its own SDK driver with `FASTLED_ESP_FORCE_USB_SERIAL_JTAG=1` and `ARDUINO_USB_CDC_ON_BOOT=0` globally. Arduino HWCDC installs a competing ISR/RX queue and must not start. Native TinyUSB CDC is opt-in with `FL_ESP_USE_TINYUSB_CDC=1` and requires `ARDUINO_USB_CDC_ON_BOOT`, `ARDUINO_USB_MSC_ON_BOOT`, `ARDUINO_USB_DFU_ON_BOOT`, and `ARDUINO_USB_ON_BOOT` all zero, plus board-provided `USB_VID`/`USB_PID` from the existing board registry. Do not attach a native reader to Arduino-owned TinyUSB callbacks or substitute JTAG for a TinyUSB board route. Keep console IRQs at level 1 so RMT level 3 can preempt them; validate RPC traffic and LED output together. USB compilation is not USB hardware validation.
 - **Platform-specific headers (`src/platforms/**`)**: Header files typically do NOT need platform guards (e.g., `#ifdef ESP32`). Only the `.cpp` implementation files require guards. When the `.cpp` file is guarded from compilation, the header won't be included. This approach provides better IDE code assistance and IntelliSense support.
   - Correct pattern:
     - `header.h`: No platform guards (clean interface)
     - `header.cpp`: Has platform guards (e.g., `#ifdef ESP32 ... #endif`)
   - Avoid: Adding `#ifdef ESP32` to both header and implementation files (degrades IDE experience)
+
+## Pin Function Names: Parenthesize `pinMode`/`digitalWrite`/`digitalRead`/`analogRead`/`analogWrite` (REQUIRED)
+
+Arduino-ESP32 boards that set `BOARD_HAS_PIN_REMAP` (Arduino Nano ESP32) get
+function-like macros named exactly `pinMode`, `digitalWrite`, `digitalRead`,
+`analogRead` and `analogWrite` from `cores/esp32/io_pin_remap.h`. A
+function-like macro expands wherever its name is followed by `(`, so it
+rewrites declarations, definitions, `fl::`-qualified calls, and even
+`platforms::`-qualified calls. Arduino's macro maps Arduino D-numbers to GPIO
+numbers; FastLED's pin numbers are always raw GPIO numbers, so applying the
+remap would be silently wrong, not just noisy.
+
+Spell the name in parentheses everywhere FastLED owns it — declaration,
+definition, and call site:
+
+```cpp
+void (pinMode)(int pin, PinMode mode) FL_NO_EXCEPT;         // pin.h
+void (pinMode)(int pin, PinMode mode) FL_NO_EXCEPT { ... }  // pin.cpp.hpp
+(fl::pinMode)(pin, PinMode::Output);                        // call site
+```
+
+Parenthesizing a *call* disables argument-dependent lookup, so every call site
+states its namespace: `(fl::pinMode)(...)` or `(platforms::pinMode)(...)`,
+never a bare `(pinMode)(...)`. `ci/tests/test_esp32_pin_remap_macros.py`
+enforces this across `src/fl`, `src/platforms/esp/32` and
+`src/platforms/shared` (see #4914). Arduino-API implementations that
+deliberately use Arduino pin numbers — `src/platforms/arduino`, and the host
+Arduino shim in `src/platforms/stub` — are exempt.
+
+## Select Types at the Preprocessor Boundary (REQUIRED)
+
+When behavior is selected at compile time, keep platform/capability `#if`
+branches at the dispatch boundary. Select a concrete backend type or template
+specialization there, then express shared behavior in ordinary C++ using that
+type. Avoid repeating the same platform conditions throughout constructors,
+methods and call sites.
+
+Illustrative shape (use the component's actual capability macros and backends):
+
+```cpp
+#if defined(FL_COMPONENT_HAS_BACKEND_A)
+#include "backend_a.h"
+using SelectedBackend = BackendA;
+#else
+#include "backend_b.h"
+using SelectedBackend = BackendB;
+#endif
+
+using PlatformComponent = Component<SelectedBackend>;
+```
+
+- Use a backend template when it shares meaningful implementation across
+  backends. If no shared algorithm needs a template, a selected type alias alone
+  is sufficient. Do not introduce a template solely to wrap an existing type.
+- Keep guards for unavailable SDK headers, types and symbols at the boundary;
+  templates and `if constexpr` do not make unavailable non-dependent names valid.
+  Follow the capability-detection rules above and sparse-dispatch rules below.
+- Make fixed configuration visible to the compiler through concrete types,
+  template parameters or small inline helpers so unused branches can be removed.
+  Keep runtime configuration when callers require it; this rule does not replace
+  runtime driver selection such as `Bus::FLEX_IO`.
+- Preserve public behavior, defaults and diagnostics when refactoring. For a
+  footprint claim, measure matched before/after images and check that template
+  instantiations have not duplicated code. This pattern alone does not guarantee
+  a smaller binary.
+
+## Driver selection is by template, never a code-enabling define (REQUIRED)
+
+**Do not gate a driver's code behind a `#define` that turns it on.** Select
+drivers by *template*, and let the linker drop the ones nothing references.
+
+FastLED already has the mechanism: `BusTraits<Bus::X>::instance()` /
+`BusSupports<Bus::X, Chipset>` (see `src/fl/channels/bus_traits.h`). Naming
+`BusTraits<Bus::X>::instance()` anywhere in the program is what makes the linker
+keep that driver's translation unit; if no instantiation references it, the TU is
+dead-stripped (#2428). So on a given target the *unused* drivers are eliminated
+automatically — most of them — with no compile-time enable flag, and the whole
+program is still type-checked.
+
+```cpp
+// Yes — a driver is a BusTraits specialization plus a BusSupports capability.
+template<> struct BusTraits<Bus::SPI> {
+    using Driver = Esp8266HspiChannelDriver;
+    static fl::shared_ptr<Driver> instancePtr() FL_NO_EXCEPT { /* ... */ }
+    static Driver& instance() FL_NO_EXCEPT { return *instancePtr(); }
+    static void registerWithManager() FL_NO_EXCEPT { /* ... */ }
+};
+template<> struct BusSupports<Bus::SPI, SpiChipsetConfig> : fl::true_type {};
+
+// No — an opt-in define that turns the driver's code on. It moves the decision
+// to the build system and prevents the driver from being link-eliminated *or*
+// compile-verified. (Retired: FASTLED_ESP8266_UART, FASTLED_ALL_PINS_HARDWARE_SPI,
+// FL_ESP8266_EMBEDDED_FS — FastLED#4940 / #4949.)
+#ifdef MY_DRIVER
+#include "platforms/.../my_driver.h"
+#endif
+```
+
+Consequences when adding or changing a platform driver:
+
+- A new platform driver is a `BusTraits`/`BusSupports` specialization (plus a
+  `DefaultBus<Chipset>` arm when it should be the platform default), **not** an
+  `#ifdef MY_DRIVER` guard.
+- Select the concrete backend at the preprocessor boundary (see the section
+  above); do not repeat `#if defined(MY_DRIVER)` throughout a driver's body.
+- A define may still gate code that is genuinely unavailable (a missing SDK
+  header), or carry platform wiring options (pin order). It must not be the
+  switch that turns a driver's implementation on.
+- Prove elimination with a size diff (`bash bloat`), not by reading the source.
 
 ## Sparse Platform Dispatch Pattern (`.cpp.hpp` files)
 

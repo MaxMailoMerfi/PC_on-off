@@ -15,6 +15,7 @@
 #include "fl/system/trace.h"
 #include "fl/channels/driver.h"  // for IChannelDriver
 #include "fl/channels/detail/wait_spin_budget.h"  // for tiered-wait spin-budget setters (#2818)
+#include "fl/channels/detail/driver_completion_wait.h"
 #include "fl/system/delay.h"  // for delayMicroseconds
 #include "fl/system/yield.h"  // for fl::yield
 #include "fl/system/sketch_macros.h"
@@ -97,13 +98,16 @@ FL_DISABLE_WARNING_POP
 CLEDController *CLEDController::mPHead = nullptr;
 static fl::u32 lastshow = 0;
 
-/// Global frame counter, used for debugging ESP implementations
-/// @todo Include in FASTLED_DEBUG_COUNT_FRAME_RETRIES block?
-fl::u32 _frame_cnt=0;
+namespace fl {
+/// Frame counter for ESP8266 clockless drivers (FASTLED_DEBUG_COUNT_FRAME_RETRIES).
+/// Declared as fl::_frame_cnt in platforms/esp/8266/clockless*_esp8266.h.
+// FL_LINT_ALLOW_GLOBAL(mutable counter written by the driver via extern)
+u32 _frame_cnt=0;
 
-/// Global frame retry counter, used for debugging ESP implementations
-/// @todo Include in FASTLED_DEBUG_COUNT_FRAME_RETRIES block?
-fl::u32 _retry_cnt=0;
+/// Frame retry counter for ESP8266 clockless drivers (FASTLED_DEBUG_COUNT_FRAME_RETRIES).
+// FL_LINT_ALLOW_GLOBAL(mutable counter written by the driver via extern)
+u32 _retry_cnt=0;
+}  // namespace fl
 
 // uint32_t CRGB::Squant = ((uint32_t)((__TIME__[4]-'0') * 28))<<16 | ((__TIME__[6]-'0')*50)<<8 | ((__TIME__[7]-'0')*28);
 
@@ -789,15 +793,15 @@ fl::span<const fl::DriverInfo> CFastLED::getDriverInfos() const FL_NO_EXCEPT {
 // ============================================================================
 
 void CFastLED::wait() FL_NO_EXCEPT {
-	fl::ChannelManager& manager = fl::channelManager();
 	// A zero timeout means wait indefinitely. The void API cannot report a
 	// timeout, so returning early would violate its completion contract.
-	manager.waitForReady(0);
+	// Dispatch only to consumers already in use; do not construct a manager
+	// in legacy-only sketches just to wait for their direct driver.
+	fl::detail::waitForDriverCompletion(0);
 }
 
 bool CFastLED::wait(fl::u32 timeout_ms) FL_NO_EXCEPT {
-	fl::ChannelManager& manager = fl::channelManager();
-	return manager.waitForReady(timeout_ms);
+	return fl::detail::waitForDriverCompletion(timeout_ms);
 }
 
 // Tiered-wait spin-budget shims (#2818). Storage in

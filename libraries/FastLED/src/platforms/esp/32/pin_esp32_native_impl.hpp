@@ -49,7 +49,7 @@ namespace platforms {
 // Digital Pin Functions
 // ============================================================================
 
-inline void pinMode(int pin, PinMode mode) FL_NO_EXCEPT {
+inline void (pinMode)(int pin, PinMode mode) FL_NO_EXCEPT {
     if (pin < 0 || pin >= GPIO_NUM_MAX) {
         return;  // Invalid pin
     }
@@ -86,7 +86,7 @@ inline void pinMode(int pin, PinMode mode) FL_NO_EXCEPT {
     gpio_config(&io_conf);
 }
 
-inline void digitalWrite(int pin, PinValue val) FL_NO_EXCEPT {
+inline void (digitalWrite)(int pin, PinValue val) FL_NO_EXCEPT {
     if (pin < 0 || pin >= GPIO_NUM_MAX) {
         return;  // Invalid pin
     }
@@ -94,7 +94,7 @@ inline void digitalWrite(int pin, PinValue val) FL_NO_EXCEPT {
                    val == PinValue::High ? 1 : 0);
 }
 
-inline PinValue digitalRead(int pin) FL_NO_EXCEPT {
+inline PinValue (digitalRead)(int pin) FL_NO_EXCEPT {
     if (pin < 0 || pin >= GPIO_NUM_MAX) {
         return PinValue::Low;  // Invalid pin
     }
@@ -125,7 +125,7 @@ namespace {
     }
 }
 
-inline u16 analogRead(int pin) FL_NO_EXCEPT {
+inline u16 (analogRead)(int pin) FL_NO_EXCEPT {
     // Map GPIO pin to ADC channel (ESP32-specific mapping)
     // This is a simplified mapping - real implementation would need
     // platform-specific channel detection
@@ -156,22 +156,34 @@ inline u16 analogRead(int pin) FL_NO_EXCEPT {
 namespace {
     bool adc1_initialized = false;
 
+    // ADC attenuation 3 is the 11 dB setting. Newer SDKs spell it
+    // ADC_ATTEN_DB_12 and mark ADC_ATTEN_DB_11 deprecated, but IDF 4.4 SDKs in
+    // the wild (including this repo's esp32dev_idf44 environment) do not
+    // define ADC_ATTEN_DB_12, so name the stable underlying value instead of
+    // either spelling.
+    constexpr adc_atten_t kAdcAtten11Db = static_cast<adc_atten_t>(3);
+
     void initADC1() FL_NO_EXCEPT {
         if (adc1_initialized) {
             return;
         }
+#if defined(SOC_ADC_MAX_BITWIDTH) && SOC_ADC_MAX_BITWIDTH == 13
+        // The legacy ESP32-S2 SDK exposes only its native 13-bit width.
+        adc1_config_width(ADC_WIDTH_BIT_13);
+#else
         adc1_config_width(ADC_WIDTH_BIT_12);
+#endif
         adc1_initialized = true;
     }
 }
 
-inline u16 analogRead(int pin) FL_NO_EXCEPT {
+inline u16 (analogRead)(int pin) FL_NO_EXCEPT {
     initADC1();
 
     // Note: This is a stub implementation. Real implementation would need
     // proper GPIO-to-ADC channel mapping based on ESP32 variant
     adc1_channel_t channel = ADC1_CHANNEL_0;  // Placeholder
-    adc1_config_channel_atten(channel, ADC_ATTEN_DB_11);
+    adc1_config_channel_atten(channel, kAdcAtten11Db);
 
     int raw_value = adc1_get_raw(channel);
     if (raw_value < 0) {
@@ -218,6 +230,7 @@ struct LedcPinAlloc {
 };
 
 // okay static in header
+#if FL_LEDC_MAX_CHANNELS >= 8
 static LedcPinAlloc g_ledc_alloc[FL_LEDC_MAX_CHANNELS] = {
     {-1, LEDC_CHANNEL_0, LEDC_TIMER_0, 0, 0},
     {-1, LEDC_CHANNEL_1, LEDC_TIMER_0, 0, 0},
@@ -225,13 +238,21 @@ static LedcPinAlloc g_ledc_alloc[FL_LEDC_MAX_CHANNELS] = {
     {-1, LEDC_CHANNEL_3, LEDC_TIMER_1, 0, 0},
     {-1, LEDC_CHANNEL_4, LEDC_TIMER_2, 0, 0},
     {-1, LEDC_CHANNEL_5, LEDC_TIMER_2, 0, 0},
-#if FL_LEDC_MAX_CHANNELS >= 8
     {-1, LEDC_CHANNEL_6, LEDC_TIMER_3, 0, 0},
     {-1, LEDC_CHANNEL_7, LEDC_TIMER_3, 0, 0},
-#endif
 };
+#else
+static LedcPinAlloc g_ledc_alloc[FL_LEDC_MAX_CHANNELS] = {
+    {-1, LEDC_CHANNEL_0, LEDC_TIMER_0, 0, 0},
+    {-1, LEDC_CHANNEL_1, LEDC_TIMER_0, 0, 0},
+    {-1, LEDC_CHANNEL_2, LEDC_TIMER_1, 0, 0},
+    {-1, LEDC_CHANNEL_3, LEDC_TIMER_1, 0, 0},
+    {-1, LEDC_CHANNEL_4, LEDC_TIMER_2, 0, 0},
+    {-1, LEDC_CHANNEL_5, LEDC_TIMER_2, 0, 0},
+};
+#endif
 
-inline bool needsPwmIsrFallback(int /*pin*/, u32 frequency_hz) {
+inline bool needsPwmIsrFallback(int /*pin*/, u32 frequency_hz) FL_NO_EXCEPT {
     // LEDC peripheral supports roughly 10 Hz to 40 MHz.
     // Anything outside that range needs the ISR software fallback.
     if (frequency_hz < 10 || frequency_hz > 40000000UL) {
@@ -387,7 +408,7 @@ inline void ledcWriteScaledDuty(int pin, u32 val, u32 in_max) FL_NO_EXCEPT {
     // No LEDC allocation for this pin (setPwmFrequency was not called): no-op.
 }
 
-inline void analogWrite(int pin, u16 val) FL_NO_EXCEPT {
+inline void (analogWrite)(int pin, u16 val) FL_NO_EXCEPT {
     // Arduino-style 8-bit duty input (0-255) onto the LEDC channel that
     // setPwmFrequencyNative() configured for this pin.
     ledcWriteScaledDuty(pin, val, 255);

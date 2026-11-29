@@ -26,42 +26,83 @@
 #include "fl/log/log.h"
 #include "fl/system/sketch_macros.h"
 
-/// Small-memory tier: the bridge drives its driver directly instead of
-/// through ChannelManager, so the registry (~3 KB) is not linked. Measured on
-/// the LPC845, where it decides whether AutoResearch fits in 64 KB
-/// (FastLED#4671). Override with -DFL_SLIM_BRIDGE_DIRECT_SHOW=0/1.
-#ifndef FL_SLIM_BRIDGE_DIRECT_SHOW
-#define FL_SLIM_BRIDGE_DIRECT_SHOW (!FL_PLATFORM_HAS_LARGE_MEMORY)
-#endif
-
 namespace fl {
+
+/// Preserve explicit build overrides while allowing a backend to choose its
+/// legacy default without changing other drivers or depending on include order.
+template <bool PLATFORM_DEFAULT = !FL_PLATFORM_HAS_LARGE_MEMORY>
+struct SlimBridgeDirectShow {
+#ifdef FL_SLIM_BRIDGE_DIRECT_SHOW
+    static constexpr bool value = (FL_SLIM_BRIDGE_DIRECT_SHOW != 0);
+#else
+    static constexpr bool value = PLATFORM_DEFAULT;
+#endif
+};
+
+namespace detail {
+template <typename Traits>
+auto reject_legacy_frame(int) FL_NO_EXCEPT -> decltype(Traits::rejectLegacyFrame(), void()) {
+    Traits::rejectLegacyFrame();
+}
+
+template <typename Traits>
+void reject_legacy_frame(...) FL_NO_EXCEPT {}
+
+template <typename Traits>
+auto show_batched_legacy(int) FL_NO_EXCEPT -> decltype(Traits::showLegacy(), void()) {
+    Traits::showLegacy();
+}
+
+template <typename Traits>
+void show_batched_legacy(...) FL_NO_EXCEPT {
+    IChannelDriver& driver = Traits::instance();
+    driver.show();
+    driver.waitForReady();
+}
+} // namespace detail
 
 /// How a SlimBridgeController reaches its driver. Specialized (not an
 /// `if`) so the direct variant never names ChannelManager at all.
-template <bool DIRECT_SHOW>
+template <bool DIRECT_SHOW, bool BATCHED = false>
 struct SlimBridgeShowPolicy;
 
 /// Default: registered with ChannelManager, which owns enable/disable and
 /// flushes every registered driver once at the end of FastLED.show().
-template <>
-struct SlimBridgeShowPolicy<false> {
+template <bool BATCHED>
+struct SlimBridgeShowPolicy<false, BATCHED> {
     template <typename DriverTraits>
     static void attach() FL_NO_EXCEPT { DriverTraits::registerWithManager(); }
     static bool enabled(IChannelDriver& driver) FL_NO_EXCEPT {
         return ChannelManager::registry().isDriverEnabled(driver);
     }
     static void afterEnqueue(IChannelDriver&) FL_NO_EXCEPT {}
+    template <typename DriverTraits>
+    static void endShow() FL_NO_EXCEPT {}
 };
 
-/// Direct: no registry, so there is no runtime enable/disable or
-/// exclusive-driver selection, and no end-of-show flush -- the controller
-/// shows its own frame, as the pre-bridge LPC controllers did.
+/// Immediate direct mode preserves backends that accept only one strip per
+/// show(). There is no registry or runtime driver selection.
 template <>
-struct SlimBridgeShowPolicy<true> {
+struct SlimBridgeShowPolicy<true, false> {
     template <typename DriverTraits>
     static void attach() FL_NO_EXCEPT {}
     static bool enabled(IChannelDriver&) FL_NO_EXCEPT { return true; }
     static void afterEnqueue(IChannelDriver& driver) FL_NO_EXCEPT { driver.show(); }
+    template <typename DriverTraits>
+    static void endShow() FL_NO_EXCEPT {}
+};
+
+/// Batched direct mode is opt-in for drivers that consume a queued batch.
+/// Flush after all strips enqueue and poll async completion before returning.
+template <>
+struct SlimBridgeShowPolicy<true, true> : SlimBridgeShowPolicy<true, false> {
+    static void afterEnqueue(IChannelDriver&) FL_NO_EXCEPT {}
+    template <typename DriverTraits>
+    static void endShow() FL_NO_EXCEPT {
+        // RMT4 supplies autonomous completion. Other batched drivers retain
+        // the bounded synchronous fallback until they supply that capability.
+        detail::show_batched_legacy<DriverTraits>(0);
+    }
 };
 
 /// @brief Shared legacy `addLeds<>()` bridge controller over an `IChannelDriver`.
@@ -97,12 +138,15 @@ struct SlimBridgeShowPolicy<true> {
 /// @tparam XTRA0       Legacy clockless trailing zero bits per byte, stored
 ///                     on the ChannelData for engines that honour it.
 /// @tparam DIRECT_SHOW Bypass ChannelManager (see SlimBridgeShowPolicy).
-///                     Defaults to the platform tier via
-///                     FL_SLIM_BRIDGE_DIRECT_SHOW.
+///                     Defaults to the platform memory tier. Build overrides
+///                     use FL_SLIM_BRIDGE_DIRECT_SHOW=0/1.
+/// @tparam BATCHED_DIRECT_SHOW Flush direct drivers at endShowLeds(). Only
+///                     enable for drivers that consume multiple queued strips.
 template <int DATA_PIN, typename TIMING, EOrder RGB_ORDER, int WAIT_TIME, typename DriverTraits,
-          int XTRA0 = 0, bool DIRECT_SHOW = (FL_SLIM_BRIDGE_DIRECT_SHOW != 0)>
+          int XTRA0 = 0, bool DIRECT_SHOW = SlimBridgeDirectShow<>::value,
+          bool BATCHED_DIRECT_SHOW = false>
 class SlimBridgeController : public CPixelLEDController<RGB_ORDER> {
-    using Policy = SlimBridgeShowPolicy<DIRECT_SHOW>;
+    using Policy = SlimBridgeShowPolicy<DIRECT_SHOW, BATCHED_DIRECT_SHOW>;
 
 public:
     SlimBridgeController() FL_NO_EXCEPT {
@@ -128,6 +172,13 @@ public:
     }
 
     void init() FL_NO_EXCEPT override {}
+
+    void endShowLeds(void* data) FL_NO_EXCEPT override {
+        CPixelLEDController<RGB_ORDER>::endShowLeds(data);
+        // FastLED enqueues every controller before calling any endShowLeds,
+        // so the first direct controller flushes the complete parallel batch.
+        Policy::template endShow<DriverTraits>();
+    }
 
     /// @brief Expose the underlying `ChannelDataPtr` for conformance tests.
     const ChannelDataPtr& channelData() const FL_NO_EXCEPT { return mData; }
@@ -155,10 +206,6 @@ protected:
             }
         }
 
-        // Give subclasses a chance to observe the accepted frame before it is
-        // encoded (e.g. feeding ActiveStripTracker for stub/WASM channels).
-        onBeforeEncode(pixels);
-
         // (A5) Publish the pixel byte layout so the driver (and any
         // downstream padding/diagnostic code) knows the encoded stride.
         if (this->getRgbww().active()) {
@@ -169,11 +216,41 @@ protected:
             mData->setPixelFormat(ChannelPixelFormat::RGB);
         }
 
+        const int pixelCount = pixels.size();
+        const fl::size bytesPerPixel = channelPixelFormatBytesPerPixel(mData->getPixelFormat());
+        if (pixelCount < 0 || bytesPerPixel == 0 ||
+            static_cast<fl::size>(pixelCount) > static_cast<fl::size>(-1) / bytesPerPixel) {
+            detail::reject_legacy_frame<DriverTraits>(0);
+            FL_WARN_ONCE("SlimBridgeController: invalid encoded frame size - dropping frame");
+            return;
+        }
+        const fl::size expectedSize = static_cast<fl::size>(pixelCount) * bytesPerPixel;
+        auto &encoded = mData->getData();
+        // Reserve the complete snapshot before clearing the old one. Byte-wise
+        // geometric growth could fail partway through encoding and enqueue a
+        // silently truncated frame; exact reservation also bounds peak heap.
+        encoded.reserve(expectedSize);
+        if (encoded.capacity() < expectedSize) {
+            detail::reject_legacy_frame<DriverTraits>(0);
+            FL_WARN_ONCE("SlimBridgeController: cannot allocate encoded frame - dropping frame");
+            return;
+        }
+
+        // Observe accepted frames only after allocation succeeds (e.g. feeding
+        // ActiveStripTracker for stub/WASM channels).
+        onBeforeEncode(pixels);
+
         // (A3) Re-encode into the same buffer every frame -- clear() keeps
         // capacity, so steady-state operation is allocation-free.
-        mData->getData().clear();
+        encoded.clear();
         fl::PixelIterator iterator(&pixels, this->getRgbw(), this->getRgbww());
-        iterator.writeWS2812(&mData->getData());
+        iterator.writeWS2812(&encoded);
+        if (encoded.size() != expectedSize) {
+            encoded.clear();
+            detail::reject_legacy_frame<DriverTraits>(0);
+            FL_WARN_ONCE("SlimBridgeController: incomplete encoded frame - dropping frame");
+            return;
+        }
 
         driver.enqueue(mData);
         Policy::afterEnqueue(driver);

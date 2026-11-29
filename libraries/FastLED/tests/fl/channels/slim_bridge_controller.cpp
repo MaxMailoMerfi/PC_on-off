@@ -23,6 +23,7 @@
 #include "fl/stl/span.h"
 #include "fl/stl/string.h"
 #include "fl/stl/vector.h"
+#include "fl/stl/memory_resource.h"
 #include "test.h"
 
 using namespace fl;
@@ -43,6 +44,9 @@ public:
     int enqueueCount = 0;
     int showCount = 0;
     int pollCount = 0;
+    int enqueuedAtFirstShow = 0;
+    int busyPolls = 0;
+    int rejectedFrameCount = 0;
     DriverState::Value mState = DriverState::READY;
 
     fl::vector<u8> lastBytes;
@@ -71,10 +75,19 @@ public:
         lastCapacity = bytes.capacity();
     }
 
-    void show() FL_NO_EXCEPT override { ++showCount; }
+    void show() FL_NO_EXCEPT override {
+        if (showCount == 0) {
+            enqueuedAtFirstShow = enqueueCount;
+        }
+        ++showCount;
+    }
 
     DriverState poll() FL_NO_EXCEPT override {
         ++pollCount;
+        if (busyPolls > 0) {
+            --busyPolls;
+            return DriverState(DriverState::BUSY);
+        }
         return DriverState(mState);
     }
 
@@ -362,6 +375,83 @@ struct DirectDriverTraits {
     static void registerWithManager() FL_NO_EXCEPT { ++directRegisterCount(); }
 };
 
+struct RejectingDirectDriverTraits : DirectDriverTraits {
+    static void rejectLegacyFrame() FL_NO_EXCEPT {
+        ++directDriverInstance().rejectedFrameCount;
+    }
+};
+
+class FrameBudgetResource : public fl::memory_resource {
+public:
+    fl::size limit;
+    fl::size largestRequest = 0;
+    fl::size allocatedBytes = 0;
+    explicit FrameBudgetResource(fl::size budget) : limit(budget) {}
+
+protected:
+    void *do_allocate(fl::size bytes) FL_NO_EXCEPT override {
+        if (bytes > largestRequest) { largestRequest = bytes; }
+        if (bytes > limit) { return nullptr; }
+        void *allocation = fl::default_memory_resource()->allocate(bytes);
+        if (allocation) { allocatedBytes += bytes; }
+        return allocation;
+    }
+    void do_deallocate(void *pointer, fl::size bytes) FL_NO_EXCEPT override {
+        allocatedBytes -= bytes;
+        fl::default_memory_resource()->deallocate(pointer, bytes);
+    }
+};
+
+using BudgetController = SlimBridgeController<7, TIMING_WS2812_800KHZ, RGB, 280,
+    RejectingDirectDriverTraits, 0, true>;
+
+FL_TEST_CASE("Slim bridge rejects an incomplete encoded frame on allocation failure") {
+    auto &driver = directDriverInstance();
+    driver.enqueueCount = 0;
+    driver.rejectedFrameCount = 0;
+    FrameBudgetResource resource(6);
+    BudgetController controller;
+    fl::vector<fl::u8> encoded(&resource);
+    encoded.push_back(0xab);
+    controller.channelData()->getData().swap(encoded);
+    CRGB pixels[3] = {CRGB::White, CRGB::White, CRGB::White};
+    controller.setLeds(fl::span<CRGB>(pixels, 3));
+
+    controller.showLeds(255);
+
+    FL_CHECK_EQ(driver.enqueueCount, 0);
+    FL_CHECK_EQ(driver.rejectedFrameCount, 1);
+    // Failed reservation must preserve the previous complete snapshot.
+    FL_REQUIRE_EQ(controller.channelData()->getSize(), 1);
+    FL_CHECK_EQ(controller.channelData()->getData()[0], 0xab);
+    FL_CHECK_FALSE(controller.channelData()->isInUse());
+}
+
+FL_TEST_CASE("Slim bridge encodes 2000 RGB pixels within a 6000 byte frame budget") {
+    auto &driver = directDriverInstance();
+    driver.enqueueCount = 0;
+    driver.rejectedFrameCount = 0;
+    FrameBudgetResource resource(6000);
+    BudgetController controller;
+    fl::vector<fl::u8> encoded(&resource);
+    controller.channelData()->getData().swap(encoded);
+    fl::vector<CRGB> pixels(2000, CRGB::White);
+    controller.setLeds(fl::span<CRGB>(pixels));
+
+    controller.showLeds(255);
+
+    FL_CHECK_EQ(driver.enqueueCount, 1);
+    FL_CHECK_EQ(driver.rejectedFrameCount, 0);
+    FL_REQUIRE_EQ(driver.lastBytes.size(), 6000);
+    for (fl::size i = 0; i < driver.lastBytes.size(); ++i) {
+        FL_CHECK_EQ(driver.lastBytes[i], 255);
+    }
+    // This is the board's actual frame budget: geometric growth previously
+    // requested 8092 bytes and silently transmitted only 5395 bytes.
+    FL_CHECK_LE(resource.largestRequest, 6000u);
+    FL_CHECK_EQ(resource.allocatedBytes, 6000u);
+}
+
 using DirectController = SlimBridgeController<7, TIMING_WS2812_800KHZ, GRB, 280,
                                               DirectDriverTraits, 0, /*DIRECT_SHOW=*/true>;
 
@@ -388,6 +478,92 @@ FL_TEST_CASE("Direct-show bridge enqueues and shows the frame itself") {
     FL_CHECK_EQ(driver.showCount, 1);
     // GRB order, same bytes as the manager-backed golden test.
     FL_CHECK_EQ(driver.lastBytes, fl::vector<u8>({0x00, 0xFF, 0x00, 0xFF, 0x00, 0x00}));
+}
+
+FL_TEST_CASE("Immediate direct bridge preserves one strip per show") {
+    auto& driver = directDriverInstance();
+    driver.enqueueCount = 0;
+    driver.showCount = 0;
+    driver.pollCount = 0;
+    driver.enqueuedAtFirstShow = 0;
+    driver.mState = DriverState::READY;
+    CRGB first[1] = {CRGB::Red};
+    CRGB second[1] = {CRGB::Blue};
+    DirectController firstController;
+    SlimBridgeController<8, TIMING_WS2812_800KHZ, GRB, 280,
+                         DirectDriverTraits, 0, true> secondController;
+    FastLED.addLeds(&firstController, first, 1);
+    FastLED.addLeds(&secondController, second, 1);
+    auto cleanup = fl::make_scope_exit([&]() { FastLED.clear(true); });
+
+    FastLED.show();
+    FL_CHECK_EQ(driver.enqueuedAtFirstShow, 1);
+    FL_CHECK_EQ(driver.showCount, 2);
+    FL_CHECK_EQ(driver.pollCount, 0);
+}
+
+using BatchedDirectController = SlimBridgeController<7, TIMING_WS2812_800KHZ, GRB, 280,
+                                                     DirectDriverTraits, 0, true, true>;
+
+FL_TEST_CASE("Direct-show bridge batches legacy strips before flushing") {
+    auto& driver = directDriverInstance();
+    driver.enqueueCount = 0;
+    driver.showCount = 0;
+    driver.pollCount = 0;
+    driver.enqueuedAtFirstShow = 0;
+    driver.mState = DriverState::READY;
+    CRGB first[1] = {CRGB::Red};
+    CRGB second[1] = {CRGB::Blue};
+    BatchedDirectController firstController;
+    SlimBridgeController<8, TIMING_WS2812_800KHZ, GRB, 280,
+                         DirectDriverTraits, 0, true, true> secondController;
+    FastLED.addLeds(&firstController, first, 1);
+    FastLED.addLeds(&secondController, second, 1);
+    auto cleanup = fl::make_scope_exit([&]() { FastLED.clear(true); });
+
+    FastLED.show();
+    FL_CHECK_EQ(driver.enqueuedAtFirstShow, 2);
+    FL_CHECK_GT(driver.pollCount, 0);
+}
+
+FL_TEST_CASE("Direct-show bridge polls completion for standalone showLeds") {
+    auto& driver = directDriverInstance();
+    driver.enqueueCount = 0;
+    driver.showCount = 0;
+    driver.pollCount = 0;
+    driver.mState = DriverState::READY;
+    CRGB leds[1] = {CRGB::Green};
+    BatchedDirectController controller;
+    controller.setLeds(leds, 1);
+
+    driver.busyPolls = 3;
+    controller.setDither(BINARY_DITHER);
+    controller.showLeds(255);
+    FL_CHECK_EQ(driver.enqueueCount, 1);
+    FL_CHECK_EQ(driver.showCount, 1);
+    FL_CHECK_GE(driver.pollCount, 4);
+    FL_CHECK_EQ(controller.getDither(), BINARY_DITHER);
+}
+
+FL_TEST_CASE("Direct-show bridge respects legacy controller enable state") {
+    auto& driver = directDriverInstance();
+    driver.enqueueCount = 0;
+    driver.showCount = 0;
+    driver.pollCount = 0;
+    driver.mState = DriverState::READY;
+    CRGB leds[1] = {CRGB::Red};
+    BatchedDirectController controller;
+    FastLED.addLeds(&controller, leds, 1);
+    auto cleanup = fl::make_scope_exit([&]() { FastLED.clear(true); });
+
+    controller.setEnabled(false);
+    FastLED.show();
+    FL_CHECK_EQ(driver.enqueueCount, 0);
+    FL_CHECK_EQ(driver.showCount, 0);
+    controller.setEnabled(true);
+    FastLED.show();
+    FL_CHECK_EQ(driver.enqueueCount, 1);
+    FL_CHECK_EQ(driver.showCount, 1);
 }
 
 }  // FL_TEST_FILE

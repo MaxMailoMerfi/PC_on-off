@@ -13,6 +13,9 @@ namespace fl {
 
 // Forward declarations (no ESP-IDF headers in this file)
 struct UartConfig;
+namespace platforms {
+class EspIO;
+}
 
 /**
  * @brief UART port identifiers (platform-agnostic)
@@ -386,6 +389,21 @@ public:
     size_t write(const u8* buffer, size_t size) FL_NO_EXCEPT;
 
     /**
+     * @brief Write raw bytes to UART0 without owning or linking its driver
+     *
+     * On ESP-IDF 4+, queues through an already-installed SDK driver (e.g.
+     * Arduino Serial) so output stays ordered; otherwise, and always on IDF
+     * 3.x, blocking ROM FIFO writes. Lets output-only callers print without
+     * linking the SDK UART driver.
+     */
+    static size_t writeRom(const u8* buffer, size_t size) FL_NO_EXCEPT;
+
+    /**
+     * @brief Wait (ROM routine) until UART0 has transmitted its TX FIFO
+     */
+    static void waitRomIdle() FL_NO_EXCEPT;
+
+    /**
      * @brief Write string with newline to UART
      * @param str Null-terminated string to write
      */
@@ -432,6 +450,7 @@ public:
      * @return true if UART driver successfully installed, false if using ROM fallback
      */
     bool isBuffered() const FL_NO_EXCEPT { return mBuffered; }
+    bool isReady() const FL_NO_EXCEPT { return isBuffered(); }
 
     /**
      * @brief Get UART port configuration
@@ -445,14 +464,22 @@ public:
      */
     u32 getBaudRate() const FL_NO_EXCEPT { return mConfig.baudRate; }
 
+    /// Change the active port baud rate; preserve configuration on failure.
+    bool setBaudRate(u32 baudRate) FL_NO_EXCEPT;
+
 private:
+    // Fixed console configuration; other callers retain the configured API.
+    UartEsp32() FL_NO_EXCEPT;
+    friend class platforms::EspIO;
+
     UartConfig mConfig;     // Configuration parameters
     int mPortInt;           // ESP-IDF uart_port_t (stored as int to avoid including driver/uart.h)
     bool mBuffered;         // true if driver installed, false if using ROM fallback
     void* mEventQueue;      // FreeRTOS queue handle (if event queue configured)
 
     // Helper: Initialize UART driver (called by constructor)
-    bool initDriver() FL_NO_EXCEPT;
+    void initialize(const UartConfig& config) FL_NO_EXCEPT;
+    bool initDriver(const UartConfig& config) FL_NO_EXCEPT;
 };
 
 } // namespace fl

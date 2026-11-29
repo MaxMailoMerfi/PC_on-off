@@ -10,15 +10,11 @@
 #include "fl/system/dll.h"  // Will optionally compile in.
 #include "platforms/is_platform.h"
 
-// Include Arduino.h early and immediately normalize its math macros (min, max, abs,
-// round, radians, degrees, map). On Arduino platforms the IDE injects Arduino.h
-// before the sketch, so those macros are already active by the time FastLED.h is
-// processed. Pulling fl/system/arduino.h in here — before any internal FastLED headers —
-// ensures all subsequent headers see a clean, macro-free environment.
-// fl/stl/undef.h (included by fl/system/arduino.h) is intentionally re-includable, so a
-// second cleanup in fl/math/math.h (included later, after platform headers) will
-// catch any macros re-introduced by those platform headers.
-#if defined(ARDUINO)
+// Other Arduino platforms need framework declarations before platform headers.
+// ESP32 supplies those declarations through native SDK headers; an application's
+// Arduino includes remain application-owned. fl/math/math.h below normalizes
+// any math macros introduced by application or platform headers.
+#if defined(ARDUINO) && !defined(FL_IS_ESP32)
 #include "fl/system/arduino.h"
 #endif
 
@@ -34,13 +30,13 @@
 /// * 1 digit for the major version
 /// * 3 digits for the minor version
 /// * 3 digits for the patch version
-#define FASTLED_VERSION 3010008
+#define FASTLED_VERSION 3010009
 #ifndef FASTLED_INTERNAL
 #  ifdef  FASTLED_SHOW_VERSION
 #    ifdef FASTLED_HAS_PRAGMA_MESSAGE
-#      pragma message "FastLED version 3.010.008"
+#      pragma message "FastLED version 3.010.009"
 #    else
-#      warning FastLED version 3.010.008  (Not really a warning, just telling you here.)
+#      warning FastLED version 3.010.009  (Not really a warning, just telling you here.)
 #    endif
 #  endif
 #endif
@@ -88,6 +84,7 @@
 #if defined(FL_IS_ESP32)
 #include "platforms/esp/esp_version.h"  // ok platform headers
 #include "platforms/esp/32/feature_flags/enabled.h"  // ok platform headers
+#include "platforms/esp/32/esp32_lazy_serial0_main.h"  // ok platform headers
 #if FASTLED_RMT5 == 0 && FASTLED_ESP32_HAS_RMT && ESP_IDF_VERSION_5_OR_HIGHER
 #error "FASTLED_RMT5=0 (legacy RMT4 backend) is not supported on ESP-IDF 5.x or newer. Remove -DFASTLED_RMT5=0 to use the RMT5 backend, which is the default on this IDF. RMT4 remains available only when building against ESP-IDF 4.x. See https://github.com/FastLED/FastLED/issues/3936"
 #endif
@@ -227,10 +224,8 @@
 // MATH FUNCTION USING DECLARATIONS
 // ============================================================================
 
-// Arduino macros (min, max, abs, etc.) are cleaned up in two passes:
-//   Pass 1 — top of FastLED.h (above): fl/system/arduino.h cleans up before internal headers.
-//   Pass 2 — fl/math/math.h (below): cleans up any macros re-introduced by platform headers.
-// fl/stl/undef.h is intentionally re-includable to support both passes.
+// fl/math/math.h normalizes macros introduced by application/platform headers.
+// fl/stl/undef.h is intentionally re-includable for later normalization.
 
 #include "controller.h"
 #include "fastpin.h"
@@ -1199,6 +1194,22 @@ public:
 		return addLeds(&sCtrl, data, nLedsOrOffset, nLedsIfOffset);
 	}
 
+	// Only explicit-host slim controllers reference the native SPI driver, so
+	// AUTO-host and MY9221 sketches never link the ESP-IDF SPI master stack.
+	static void registerExplicitSpiHost(const fl::SpiChipsetConfig &spiCfg, fl::true_type /*useSlim*/) FL_NO_EXCEPT {
+#if defined(FL_IS_ESP32)
+		if (spiCfg.spiBus != fl::Esp32SpiBus::AUTO) {
+			fl::platforms::registerNativeSpiDriver();
+		}
+#else
+		(void)spiCfg;
+#endif
+	}
+
+	static void registerExplicitSpiHost(const fl::SpiChipsetConfig &spiCfg, fl::false_type /*isMY9221*/) FL_NO_EXCEPT {
+		(void)spiCfg;
+	}
+
 	/// Add an SPI based CLEDController via Channel API.
 	template<ESPIChipsets CHIPSET, fl::u8 DATA_PIN, fl::u8 CLOCK_PIN, fl::EOrder RGB_ORDER, fl::u32 SPI_DATA_RATE, fl::Bus B = fl::Bus::AUTO, fl::u8 B_WHICH = 0>
 	::CLEDController &addLedsSpiChannel(CRGB *data, int nLedsOrOffset, int nLedsIfOffset = 0) FL_NO_EXCEPT {
@@ -1216,6 +1227,7 @@ public:
 			static_cast<fl::SpiChipset>(CHIPSET), SPI_DATA_RATE);
 		fl::SpiChipsetConfig spiCfg(DATA_PIN, CLOCK_PIN, encoder, spiBus);
 		typedef typename fl::conditional<CHIPSET != MY9221, fl::true_type, fl::false_type>::type UseSlim;
+		registerExplicitSpiHost(spiCfg, UseSlim());
 		return addLedsSpiDispatch<CHIPSET, DATA_PIN, CLOCK_PIN, SPI_DATA_RATE, 1, RGB_ORDER, B, B_WHICH>(data, nLeds, 0, spiCfg, UseSlim());
 	}
 

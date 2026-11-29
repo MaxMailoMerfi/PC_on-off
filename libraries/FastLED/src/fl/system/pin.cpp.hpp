@@ -48,12 +48,12 @@ namespace fl {
 // NOTE: pinMode() is defined later, after PWM state management, because it
 // needs to release PWM channels.
 
-void digitalWrite(int pin, PinValue val) FL_NO_EXCEPT {
-    platforms::digitalWrite(pin, val);
+void (digitalWrite)(int pin, PinValue val) FL_NO_EXCEPT {
+    (platforms::digitalWrite)(pin, val);
 }
 
-PinValue digitalRead(int pin) FL_NO_EXCEPT {
-    return platforms::digitalRead(pin);
+PinValue (digitalRead)(int pin) FL_NO_EXCEPT {
+    return (platforms::digitalRead)(pin);
 }
 
 // analogRead() lives in fl/system/analog/analog_read.cpp.hpp, its own unity
@@ -99,9 +99,10 @@ struct PwmPinState {
 struct PwmStateData {
     PwmPinState channels[MAX_PWM_CHANNELS];
     fl::isr::handle isr_handle;
+    decltype(&fl::isr::detach_handler) detach_isr;
     bool isr_active;
 
-    PwmStateData() FL_NO_EXCEPT : isr_active(false) {}
+    PwmStateData() FL_NO_EXCEPT : detach_isr(nullptr), isr_active(false) {}
 };
 
 // Set the first time state() runs, which happens only on the paths that
@@ -136,14 +137,14 @@ void FL_IRAM pwm_isr_handler(void* user_data) FL_NO_EXCEPT {
 
         // Turn LOW at duty cycle boundary
         if (ch.tick_counter == ch.high_ticks && ch.pin_state) {
-            fl::digitalWrite(ch.pin, fl::PinValue::Low);
+            (fl::digitalWrite)(ch.pin, fl::PinValue::Low);
             ch.pin_state = false;
         }
         // Start new period: reset counter, turn HIGH if duty > 0
         else if (ch.tick_counter >= ch.period_ticks) {
             ch.tick_counter = 0;
             if (ch.high_ticks > 0) {
-                fl::digitalWrite(ch.pin, fl::PinValue::High);
+                (fl::digitalWrite)(ch.pin, fl::PinValue::High);
                 ch.pin_state = true;
             }
         }
@@ -202,6 +203,9 @@ int ensureIsrActive() FL_NO_EXCEPT {
         FL_WARN("PWM: ISR attach failed: " << (fl::isr::get_error_string(result)));
         return result;
     }
+    // Only software-PWM setup retains the timer teardown implementation.
+    // Ordinary pinMode() cleanup must not link unused timer/GPIO ISR drivers.
+    st.detach_isr = &fl::isr::detach_handler;
     st.isr_active = true;
     return 0;
 }
@@ -213,7 +217,7 @@ void maybeShutdownIsr() FL_NO_EXCEPT {
     if (!st.isr_active) return;
     if (countIsrChannels() > 0) return;
 
-    fl::isr::detach_handler(st.isr_handle);
+    st.detach_isr(st.isr_handle);
     st.isr_active = false;
 }
 
@@ -221,7 +225,7 @@ void maybeShutdownIsr() FL_NO_EXCEPT {
 void releaseChannel(PwmPinState* ch) FL_NO_EXCEPT {
     if (!ch || ch->pin < 0) return;
 
-    fl::digitalWrite(ch->pin, fl::PinValue::Low);
+    (fl::digitalWrite)(ch->pin, fl::PinValue::Low);
 
     {
         fl::isr::critical_section cs;
@@ -240,7 +244,7 @@ void releaseChannel(PwmPinState* ch) FL_NO_EXCEPT {
 // analogWrite / setPwm16 — route through PWM state when configured
 // ============================================================================
 
-void analogWrite(int pin, u16 val) FL_NO_EXCEPT {
+void (analogWrite)(int pin, u16 val) FL_NO_EXCEPT {
     pwm_state::PwmPinState* ch = pwm_state::findByPin(pin);
 
     if (ch && ch->backend == pwm_state::PwmBackend::IsrSoftware) {
@@ -254,12 +258,12 @@ void analogWrite(int pin, u16 val) FL_NO_EXCEPT {
 
     if (ch && ch->backend == pwm_state::PwmBackend::Native) {
         // Native backend — forward to platform (frequency already configured)
-        platforms::analogWrite(pin, val);
+        (platforms::analogWrite)(pin, val);
         return;
     }
 
     // No setPwmFrequency called — forward to platform as before
-    platforms::analogWrite(pin, val);
+    (platforms::analogWrite)(pin, val);
 }
 
 void setPwm16(int pin, u16 val) FL_NO_EXCEPT {
@@ -348,8 +352,8 @@ int setPwmFrequency(int pin, u32 frequency_hz) FL_NO_EXCEPT {
     }
 
     // Configure GPIO
-    fl::pinMode(pin, fl::PinMode::Output);
-    fl::digitalWrite(pin, fl::PinValue::Low);
+    (fl::pinMode)(pin, fl::PinMode::Output);
+    (fl::digitalWrite)(pin, fl::PinValue::Low);
 
     // Initialize channel (atomic)
     {
@@ -391,7 +395,7 @@ int pwmEnd(int pin) FL_NO_EXCEPT {
 // pinMode - releases PWM when pin mode changes
 // ============================================================================
 
-void pinMode(int pin, PinMode mode) FL_NO_EXCEPT {
+void (pinMode)(int pin, PinMode mode) FL_NO_EXCEPT {
     // Release any active PWM channel on this pin
     // When pinMode is called, the pin's function is being changed,
     // so any existing PWM configuration should be cleared
@@ -400,7 +404,7 @@ void pinMode(int pin, PinMode mode) FL_NO_EXCEPT {
         pwm_state::releaseChannel(ch);
     }
 
-    platforms::pinMode(pin, mode);
+    (platforms::pinMode)(pin, mode);
 }
 
 }  // namespace fl

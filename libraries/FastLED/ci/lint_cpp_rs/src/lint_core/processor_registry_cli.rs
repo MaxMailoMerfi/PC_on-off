@@ -239,6 +239,7 @@ impl Default for MultiCheckerFileProcessor {
 
 pub fn supported_checker_names() -> &'static [&'static str] {
     &[
+        "esp_noexcept",
         "arduino_macro_usage",
         "asm_js_location",
         "attribute",
@@ -266,6 +267,7 @@ pub fn supported_checker_names() -> &'static [&'static str] {
         "em_asm_clang_format",
         "enum_class",
         "esp_rom_printf",
+        "esp_arduino_header",
         "fastled_header_usage",
         "file_legal",
         "fl_is_defined",
@@ -324,6 +326,8 @@ pub fn supported_checker_names() -> &'static [&'static str] {
 
 pub fn supported_python_checker_names() -> &'static [&'static str] {
     &[
+        "EspNoexceptChecker",
+        "EspArduinoHeaderChecker",
         "ArduinoMacroUsageChecker",
         "AsmJsLocationChecker",
         "AttributeChecker",
@@ -411,6 +415,7 @@ pub fn create_checkers(
     selected: Option<&HashSet<String>>,
 ) -> Result<Vec<Box<dyn FileContentChecker>>, DynError> {
     let mut checkers: Vec<(&'static str, Box<dyn FileContentChecker>)> = vec![
+        ("esp_noexcept", Box::new(EspNoexceptChecker)),
         ("arduino_macro_usage", Box::new(ArduinoMacroUsageChecker)),
         ("asm_js_location", Box::new(AsmJsLocationChecker)),
         ("attribute", Box::new(AttributeChecker)),
@@ -501,6 +506,7 @@ pub fn create_checkers(
         ("em_asm_clang_format", Box::new(EmAsmClangFormatChecker)),
         ("enum_class", Box::new(EnumClassChecker)),
         ("esp_rom_printf", Box::new(EspRomPrintfChecker)),
+        ("esp_arduino_header", Box::new(EspArduinoHeaderChecker)),
         ("example_serial", Box::new(ExampleSerialChecker)),
         ("fastled_header_usage", Box::new(FastLEDHeaderUsageChecker)),
         ("file_legal", Box::new(FileLegalChecker::today())),
@@ -661,6 +667,7 @@ where
     if config.paths.is_empty() {
         let t = std::time::Instant::now();
         let mut structural = run_structural_passes(&config.project_root);
+        structural.extend(esp_arduino_dependency_pass(&config.project_root, &mut processor.file_cache));
         if profile {
             eprintln!(
                 "[PROFILE] run_structural_passes: {:?} ({} violations)",
@@ -701,6 +708,7 @@ fn selected_contains_structural_alias(selected: &HashSet<String>, checker_name: 
     // the alias and the class name should activate them.
     match checker_name {
         "PchFileChecker" => selected.contains("pch_file"),
+        "EspArduinoHeaderChecker" => selected.contains("esp_arduino_header"),
         _ => false,
     }
 }

@@ -333,6 +333,39 @@ output, commit/PR URL, and issue URL. Stale chat comments, CI compile-only
 results, and old serial buffers do not close hardware issues when a board can
 be tested locally.
 
+### ESP32 two-host APA102 check with one jumper
+
+For a registration-order bug involving explicit `Esp32SpiBus::HOST2` and
+`HOST3`, a second LED strip is unnecessary on ESP32 boards with both hosts.
+Choose pins appropriate for the board. On the tested ESP32-S3 board, connect
+GPIO 1 (measured APA102 data) to GPIO 2 (AutoResearch RX). GPIO 3 is its SPI clock. The unmeasured
+channel uses GPIO 4 for data and GPIO 5 for clock; leave those pins unconnected.
+Run GPIO-only AutoResearch on the S3 first to build, deploy, and verify the
+jumper. Then call the firmware's `dualSpiHostLoopback` RPC method with
+`activeHost` set to 2 or 3 and `dummyFirst` set to true or false. Run all four
+combinations, resetting the board between calls because the public `addLeds`
+controllers remain registered for the lifetime of a firmware boot. The method
+registers both explicit hosts, sends APA102 frames, and reconstructs the first
+eight measured LED frames from raw RX edges. It compares the APA102 brightness
+headers and RGB bytes with the sent pattern. Use `ci.rpc_client.RpcClient`
+with `create_serial_interface`; never open the serial port with raw pyserial.
+The measured channel must pass in both registration orders for each host. After
+flashing with `bash autoresearch <environment> --upload-port <port>`, run all four
+cases with:
+
+```bash
+uv run python ci/autoresearch/dual_spi_hosts.py --port <port> --environment <environment>
+```
+
+The runner resets the board between cases through `fbuild reset` and exits
+nonzero if any measured frame fails.
+
+`--spi` tests clockless output over SPI, and `--lcd-spi` tests the LCD_CAM
+APA102 backend. Neither exercises explicit `HOST2`/`HOST3` selection, so neither
+is evidence for this particular regression. If a generic AutoResearch mode
+panics, decode its backtrace against the freshly built firmware ELF and keep
+that failure separate from the explicit-host result.
+
 ### Driver Development and New Modes
 
 Add new AutoResearch functionality in the harness, not as a one-off sketch or
@@ -434,6 +467,14 @@ to validate a driver, subsystem, or special mode:
 - `--ieee754` - Special mode: run integer IEEE 754 decimal codec verification without LED driver loopback
 - `--simd`, `--coroutine`, `--net`, `--ota`, `--ble`, `--decode` - Special
   feature validation modes
+- `--usb-console` - ESP32 native USB console validation (explicit environment
+  and `--upload-port`; run alone). Checks the linked firmware for the
+  profile-selected backend and no Arduino HWCDC/USBCDC owner, then over the
+  real USB route: repeated RPC, payloads up to 3 KB, recovery after an
+  oversize request, sustained traffic, host disconnect/reconnect, RPC during
+  RMT output (decode reported, not gated), watchdog reset re-enumeration and
+  heap integrity. Requests must fit the console RX ring (4096 B on USB
+  Serial/JTAG, envelope included); the SDK drops bytes beyond it. See #4893.
 
 ### Usage Examples
 ```bash
@@ -475,6 +516,51 @@ For any `--legacy --rmt` command (any chipset), the synthesised AutoResearch
 build injects `FL_ESP32_LEGACY_CLOCKLESS_USE_RMT=1`. This binds the public
 legacy chipset template to the existing RMT controller for that validation
 run; ordinary ESP32-C6 sketches retain their PARLIO default.
+
+### ESP8266 Bring-up
+
+ESP8266 builds take the low-memory sketch path (80 KB DRAM cannot hold the
+full harness; a forced large-memory build overflows `.bss`). The host routes
+`esp8266` through `LOW_MEMORY_BRING_UP_ENVS` in `ci/autoresearch/phases.py`.
+
+```bash
+bash autoresearch esp8266 --upload-port /dev/ttyUSB0            # echo + FL_WARN bring-up
+bash autoresearch esp8266 --upload-port /dev/ttyUSB0 --ieee754  # 35-check codec test
+```
+
+The low-memory ESP8266 build also binds `uartWs2812Show [nLeds]` (UART1
+driver through `FastLED.addLeds`/`show`, returns `show_us` against the
+wire-time floor) and `uartWs2812Loopback [nLeds, rxPin]` (byte-exact decode
+of the UART1 stream). The loopback needs a jumper from GPIO2 to `rxPin`
+(0, 4, 5, 12-15): `GPIO_IN` does not see GPIO2's pad while UART1 drives it.
+
+Traps found during bring-up:
+
+- The core mutes its crash postmortem until `Serial.begin()` /
+  `setDebugOutput()`, so a crash before that is a silent `rst cause:2` loop.
+  The RPC client now raises `BootLoopError` when the boot window holds three
+  or more ROM reset banners.
+- The core's linker script puts `__PRETTY_FUNCTION__` in flash, which only
+  allows aligned 32-bit loads. Byte-wise reads of such strings fault with
+  Exception 3 (`LoadStoreErrorCause`); read them with `FL_PGM_READ_BYTE_NEAR`.
+- GPIO1/GPIO3 are only muxed to UART0 when something configures them; the
+  native console in `src/platforms/esp/8266/io_esp8266.cpp.hpp` does it.
+
+### Testing an Unreleased fbuild
+
+To run AutoResearch against an fbuild checkout before it ships:
+
+```bash
+uv pip install -e ../fbuild --reinstall-package fbuild
+uv run --no-sync fbuild daemon restart
+```
+
+A plain `uv run` re-syncs the venv and swaps the editable install back to the
+PyPI wheel. The `test`, `compile`, `autoresearch`, `debug` and `bloat`
+wrappers source `ci/util/keep_editable_fbuild.sh`, which sets `UV_NO_SYNC=1`
+while fbuild is installed editable; call other tools with `uv run --no-sync`.
+Check `ls -l .venv/bin/fbuild` against the checkout's `ci/bin/fbuild` if a
+deploy reports a backend the checkout already has.
 
 ### LPC845 Fault-Emit Validation
 
@@ -783,6 +869,7 @@ configuration, baud, encoding, or DMA-start cause.
 | `wave8ExpandBenchmark` | `[]` | Wave8 expansion ns/byte micro-bench (#2526) |
 | `parlioEncodeBenchmark` | `[]` | Full PARLIO encode_us bench (#2539) |
 | `parlioStreamValidate` | `[...]` | PARLIO stream validation against reference |
+| `dualSpiHostLoopback` | `[{activeHost:2 or 3, dummyFirst:bool}]` | On ESP32 boards with two SPI hosts, register a measured APA102 output and a dummy output, then verify eight measured frames |
 | `testAsync` | `[]` | Async framework smoke test |
 | `testNoSerial` | `[]` | Minimal RPC plumbing check (no Serial writes) |
 

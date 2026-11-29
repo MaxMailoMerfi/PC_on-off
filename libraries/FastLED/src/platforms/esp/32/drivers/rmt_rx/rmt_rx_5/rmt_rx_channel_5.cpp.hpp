@@ -125,7 +125,7 @@ constexpr u32 kDmaRxSymbols = 14336;
  * @param ns_per_tick Cached nanoseconds per tick
  * @return Duration in nanoseconds
  */
-inline u32 ticksToNs(u32 ticks, u32 ns_per_tick) {
+inline u32 ticksToNs(u32 ticks, u32 ns_per_tick) FL_NO_EXCEPT {
     // Convert RMT ticks to nanoseconds
     // Example: 16 ticks Ã— 25 ns/tick = 400ns
     return ticks * ns_per_tick;
@@ -139,7 +139,7 @@ inline u32 ticksToNs(u32 ticks, u32 ns_per_tick) {
  * @return true if symbol is reset pulse (long low duration)
  */
 inline bool isResetPulse(RmtSymbol symbol, const ChipsetTiming4Phase &timing,
-                         u32 ns_per_tick) {
+                         u32 ns_per_tick) FL_NO_EXCEPT {
     // Cast RmtSymbol to rmt_symbol_word_t to access bitfields
     const auto rmt_sym = fl::bit_cast<rmt_symbol_word_t>(symbol);
 
@@ -181,7 +181,7 @@ inline bool isResetPulse(RmtSymbol symbol, const ChipsetTiming4Phase &timing,
  * errors. Common in PARLIO TX due to DMA transfer gaps (~20us).
  */
 inline bool isGapPulse(RmtSymbol symbol, const ChipsetTiming4Phase &timing,
-                       u32 ns_per_tick) {
+                       u32 ns_per_tick) FL_NO_EXCEPT {
     // No gap tolerance configured - treat as error
     if (timing.gap_tolerance_ns == 0) {
         return false;
@@ -232,7 +232,7 @@ inline bool isGapPulse(RmtSymbol symbol, const ChipsetTiming4Phase &timing,
  * the frame by one bit (LCD_RGB on ESP32-P4, FastLED#4669).
  */
 inline int decodeGapBit(RmtSymbol symbol, const ChipsetTiming4Phase &timing,
-                        u32 ns_per_tick) {
+                        u32 ns_per_tick) FL_NO_EXCEPT {
     const auto rmt_sym = fl::bit_cast<rmt_symbol_word_t>(symbol);
     if (rmt_sym.level0 != 1 || rmt_sym.level1 != 0) {
         return -1;
@@ -258,7 +258,7 @@ inline int decodeGapBit(RmtSymbol symbol, const ChipsetTiming4Phase &timing,
  * Returns -1 if timing doesn't match either bit pattern.
  */
 inline int decodeBit(RmtSymbol symbol, const ChipsetTiming4Phase &timing,
-                     u32 ns_per_tick) {
+                     u32 ns_per_tick) FL_NO_EXCEPT {
     // Cast RmtSymbol to rmt_symbol_word_t to access bitfields
     const auto rmt_sym = fl::bit_cast<rmt_symbol_word_t>(symbol);
 
@@ -315,7 +315,7 @@ inline int decodeBit(RmtSymbol symbol, const ChipsetTiming4Phase &timing,
 fl::result<u32, DecodeError>
 decodeRmtSymbols(const ChipsetTiming4Phase &timing, u32 resolution_hz,
                  fl::span<const RmtSymbol> symbols, fl::span<u8> bytes_out,
-                 bool start_low = true) {
+                 bool start_low = true) FL_NO_EXCEPT {
     if (symbols.empty()) {
         FL_WARN("decodeRmtSymbols: symbols span is empty");
         return fl::result<u32, DecodeError>::failure(
@@ -569,7 +569,7 @@ template <typename OutputIteratorUint8>
 fl::result<u32, DecodeError>
 decodeRmtSymbols(const ChipsetTiming4Phase &timing, u32 resolution_hz,
                  fl::span<const RmtSymbol> symbols, OutputIteratorUint8 out,
-                 bool start_low = true) {
+                 bool start_low = true) FL_NO_EXCEPT {
     // Chunk size for decoding
     constexpr size_t MAX_CHUNK_SIZE = 256;
 
@@ -805,6 +805,13 @@ class RmtRxChannelImpl : public RmtRxChannel {
             FL_LOG_RX("RX first-time init: pin="
                    << static_cast<int>(mPin) << ", buffer_size=" << mBufferSize
                    << ", resolution_hz=" << mResolutionHz);
+        }
+
+        // Every capture sizes its own buffer: a re-arm must not inherit the
+        // size of an earlier, smaller capture (FastLED#4903 — a 100-symbol
+        // GPIO baseline capped later LED captures at 200 edges).
+        if (config.buffer_size != 0) {
+            mBufferSize = config.buffer_size;
         }
 
         // Store configuration parameters
@@ -1523,6 +1530,16 @@ class RmtRxChannelImpl : public RmtRxChannel {
         size_t target_size = mBufferSize;
         size_t free_heap = esp_get_free_heap_size();
         size_t max_alloc = free_heap / 4;  // Use at most 25% of free heap
+        // FastLED#4903: the free-heap total includes PSRAM and fragments, so
+        // it can promise far more than one allocation can get. A reserve()
+        // that fails keeps the previous, possibly tiny, capacity (an S3
+        // capture stayed at the 100-symbol GPIO baseline: 200 edges). Bound
+        // the request by the largest block that can actually be allocated.
+        const size_t largest_block =
+            heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
+        if (largest_block < max_alloc) {
+            max_alloc = largest_block;
+        }
         size_t target_bytes = target_size * sizeof(RmtSymbol);
         if (target_bytes > max_alloc && max_alloc > hw_buffer_size * sizeof(RmtSymbol)) {
             target_size = max_alloc / sizeof(RmtSymbol);

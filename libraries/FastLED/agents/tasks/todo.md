@@ -1,6 +1,87 @@
 # Task Tracker
 
+## Restore legacy ESP32 RMT selection
+
+- [x] Reproduce missing SDK capability selection with regression tests.
+- [x] Repair RMT4 TX/RX build compatibility, interrupt ownership and memory spans.
+- [x] Validate classic legacy/modern builds, host tests, lint and connected ESP32 behavior.
+- [x] Review and publish the fix with hardware, size evidence and cross-target build limitations.
+
+Review: classic ESP32 Channel and legacy API byte loopback pass; 35-LED
+functional refill smoke completes 418 shows. The repaired reporter is 295,670
+flash / 23,844 physical static RAM bytes. S2/C3 legacy builds expose existing
+fbuild SDK/toolchain mismatches; do not claim those target builds passed.
+## Open PR completion sweep (stock SDK requirement)
+
+- [x] Inventory open PRs; leave reciprocal license #4049 untouched.
+- [x] Reject patched-framework dependency and close #4898.
+- [ ] Refresh, validate and merge #4873, #4877 and #4886.
+- [ ] Integrate stock-compatible stack prerequisites and land #4894, #4896 and #4897.
+- [ ] Replace stale #4706 policy claims with an enforced, measured policy and finish its review.
+- [ ] Verify final PR states, reviews, CI and checkout.
+
+## Eliminate unused flash dependencies (#4870 follow-up)
+
+- [x] Remove linker roots for unused PWM teardown and vector initialization without changing features.
+- [x] Measure the unchanged reporter sketch before/after and verify explicit feature consumers.
+- [x] Run native tests, lint and code review; publish measured implementation.
+
+Validation: clean reporter 272,434/23,292 -> 270,414/23,148 flash/static RAM;
+Blink budget rejects the previous report and accepts the new image. Real SDK
+PWM/Serial/UCS7604 consumer links; native debug passes 321 units + 95 examples;
+full lint and code review pass. Published on #4873 (after documentation #4872 merged); hosted CI is separate from
+these local validation results.
+
+## Native ESP-IDF console footprint (#4870)
+
+- [x] Trace native UART/ring-buffer retention and measure pinned controls.
+- [x] Specialize fixed console initialization without removing configurable UART features.
+- [x] Verify image savings, explicit native/general UART consumers, tests, lint and review.
+- [x] Publish the focused implementation and its limitations.
+
+Review: native console saves 2,524 bytes flash with unchanged static RAM; both
+console backends pass physical ESP32 RPC smoke. Clean debug validation passes
+321 unit tests and 95 examples; modern ESP32-S3 AutoResearch and lint pass.
+
+## Merge and remaining flash investigation (#4870)
+
+- [x] Merge #4871 only after approval, resolved reviews and all 122 hosted checks pass; verify the merged tree.
+- [x] Compare the matched 3.10.3/current linker sections and verify selected LED backend symbols.
+- [x] Measure the native IDF console alternative; reject its 4,932-byte flash increase.
+- [x] Probe actual legacy RMT, preserve the failing bring-up evidence separately and restore merged production behavior.
+- [x] Document remaining 19,412-byte flash gap and correctness prerequisites without claiming further savings.
+
+## ESP32 memory regression (#4870)
+
+- [x] Compare the unchanged reporter sketch across 3.10.3, 3.10.8 and master on a pinned Lolin D32 toolchain.
+- [x] Trace retained memory to its linker root and preserve RMT reliability.
+- [x] Replace the ESP-DSP umbrella include with the precise FFT API; build real FFT callers on legacy and modern SDKs.
+- [x] Verify the regression size budget, native tests and code review; prepare the focused fix with measured residual costs.
+
+### FFT implementation follow-up
+
+- [x] Confirm production already uses FastLED's optimized real KissFFT transform.
+- [x] Remove the experimental ESP-DSP adapter and its unused dispatcher; preserve all eight production call paths.
+- [x] Verify FFT goldens, production audio builds, memory savings and final review before updating PR #4871.
+
 <!-- Add tasks here as checkable items -->
+
+## ESP FL_NO_EXCEPT lint
+
+- [x] Retain the ESP exception specification fixes with FL_NO_EXCEPT enabled.
+- [x] Remove SDK provisioning/matrix/cache additions and GitHub Actions edits.
+- [x] Add a Rust source parser to normal `./lint`, checking inactive branches.
+- [x] Verify original RISC-V regression, parser errors, and function signatures.
+- [x] Fix genuine ESP findings and pass lint/tests/review.
+- [ ] Push and merge the simplified PR.
+
+Validation: plain `./lint` passes; 164 Rust tests and 82 exception-policy/AST
+prerequisite tests pass. Native validation passes 321 unit targets and 96
+examples. ESP32-C6 Blink builds successfully. A temporary inactive-branch
+probe fails normal single-file `./lint` with exactly one annotation error,
+then passes after adding FL_NO_EXCEPT. Probe removed; no GHA diff.
+The source rule also checks both optional SD adapters; removing the original
+eight override annotations produces eight errors without loading either SDK.
 
 ## PCH mtime replay and OBS cache integration
 
@@ -576,3 +657,169 @@ timed out on both versions while direct ownership accounting passed.
   paths and sources because fbuild omitted that dependency. No Windows execution
   or physical hardware run is claimed. Logs and scripts: `.build/4826/`.
 - Repository code review found no blocking issues.
+
+## Slim legacy RMT4 channel path
+
+- [x] Test batched direct-show lifecycle and completion before changing production.
+- [x] Reuse slim bridge with direct RMT4 legacy default and managed override.
+- [x] Measure matched flash/RAM; validate host suite and physical loopback.
+- [x] Review and publish the measured change and API tradeoffs.
+
+Review: RMT4 legacy default saves 6,244 flash / 208 static RAM bytes versus
+#4877 (289,426 / 23,636). Channel API remains managed. Batched completion is
+RMT4-only; immediate direct backends retain their existing lifecycle. Full
+lint, clean sanitizer run (322 unit / 95 example targets), and physical legacy
+and Channel byte loopback pass. The 35-LED refill smoke completes 553 shows.
+Managed override remains available for registry controls.
+
+## Nonblocking legacy RMT4 (#4883)
+
+- [x] Reproduce blocking return and unsafe pending ownership before implementation.
+- [x] Implement async output by default, autonomous completion, lifetime and backpressure.
+- [x] Verify overflow, errors/recovery, legacy/mixed APIs and other direct policies.
+- [x] Measure matched blocking/async/Channel flash and physical static RAM.
+- [x] Complete matched runtime heap measurement.
+- [x] Prepare reviewed implementation and evidence for publication in a stacked PR.
+
+Final shipping builds: blocking 290,306 / 23,708; default async 293,006 /
+23,716; Channel 363,022 / 25,236 bytes (flash / physical static RAM).
+Both legacy ELFs have zero executable ChannelManager functions. Five 2,000-LED
+strips translate all 30,000 bytes, retain exact 6,000-byte encoded capacities,
+and release every frame without application polling after controller removal.
+All 11 normal hardware scenarios pass with a 2 KB worker stack, leaving at
+least 1,196 bytes unused. Five normal reset holds report zero latch violations.
+Task/mutex/install fault injection releases resources and recovers; a 1 ms
+transmission timeout aborts after 120 of 12,000 bytes, then the same driver
+successfully sends the next frame (1,236 stack bytes unused).
+Queue OOM, encoding reserve, refill deadline and string growth have focused
+RED -> GREEN evidence with fixed source restored. Full native sanitizer suite
+previously passed 325 units / 95 examples; final runner-selected rerun passes
+294 units / 57 examples. Full
+lint passes. Final independent production review reports no blockers.
+Matched harness heap after completion: blocking 109,424 free / async 106,384
+free (3,040 bytes additional retained heap, including the 2 KB stack). Largest
+free block stays 65,524 bytes; both heap integrity checks pass. Final blocking
+control sends all 6,000 bytes before returning in 66,887 us; async returns
+active in 7,062 us and completes autonomously.
+
+## Native ESP32 console and Arduino dependency lint
+
+- [x] Reproduce ignored baud, peek availability and Arduino-default selection.
+- [x] Fix native baud and peek semantics; focused host sanitizer tests pass.
+- [x] Verify native default with AutoResearch RPC and physical RMT loopback.
+- [x] Verify explicit Arduino Serial coexistence and baud changes on device.
+- [x] Integrate ESP Arduino dependency policy into existing lint and tests.
+- [x] Measure final footprint and complete independent production review.
+- [x] Publish stacked PR #4887; full CI and physical USB validation remain required before merge.
+
+Final verification: native sanitizer suite passes 326 units / 95 examples;
+normal lint and focused Python board/transport tests pass. Old dispatcher
+source-copy lint produces the expected two Arduino dependency violations.
+Matched native D32 build is 289,446 flash / 23,476 static RAM (saves 3,560 /
+240 versus async baseline). Six HIL contention batches pass 240 whole records,
+including 20 weak-provider calls, both initialization orders and real baud
+changes. Canonical image restored; final RMT 4/4 and heap checks pass. Native
+CDC SDK probes pass S2 IDF 5.3.2, S3 IDF 4.4.7 and P4 IDF 5.5.5 with no Arduino
+USB/HAL callback roots. Physical USB enumeration/reconnect remains unverified.
+
+## #4888 optional Arduino integration goal (sequential)
+
+- [x] #4889: implementation, review and local validation complete; published PR #4894 with ci-full attached. Master integration/full CI remains pending for the stack.
+- [x] #4890: implementation, contention HIL, matched bloat and local review complete; published PR #4896 with ci-full requested. Stack/master integration remains pending.
+- [x] #4891: implementation, regression/SDK/HIL/bloat validation and review complete; published PR #4897 with full CI requested. Stack/master integration pending.
+- [ ] #4892: eliminate framework startup Serial0 retention from this repository while preserving application Serial APIs; measured maps and HIL.
+- [ ] #4893: physical native USB matrix, RPC/reconnect/ownership/LED and recovery checks; document any unavailable routes without claiming them validated.
+
+Each child is completed and verified before implementation starts on the next.
+Keep parent active until all requirements have authoritative evidence. No new GHA.
+
+#4889 local evidence: matched D32 default storage 293,858 -> 284,070 flash,
+21,420 -> 21,412 static RAM; no-storage remains 231,094 / 21,000. Explicit
+app-mounted Arduino provider 293,894 -> 293,998 flash, static RAM unchanged.
+Actual production-entry linker tests cover absent/archive/direct providers;
+selectively restoring the original entry makes the direct-provider test fail,
+then passes after restoration. Native hardware passes 105 checks cold and warm;
+provider passes 82 checks with 8/16 factory calls. Warm retained heap is zero
+for both; first cycles retain native96/provider440 bytes. SDK 4.4 and 5.5
+compile probes pass. Full debug suite passes 326 units / 95 examples. Full
+Python run exposed five failures (four stale prior-change assertions and the
+new registry's header-local singleton); all five are fixed, with 18 relevant
+tests passing on debug rerun. Registry storage is now in the isolated .cpp.hpp.
+Full lint and independent production review pass. Details and lifecycle limits:
+docs/ESP32_EMBEDDED_FS.md. Canonical AutoResearch image restored; final GPIO
+and legacy RMT checks pass (3/3 scenarios, both LED payload captures 4/4).
+
+#4890 is on `feat/esp32-optional-spi-provider`, based on archived baseline
+`47ad6f04c142fb6bf0df69554b89e8573f2252e5` with current master host/frequency
+fixes integrated. Selection happens at getController2/3 before native bus
+acquisition; null disables a host without native takeover. The actual selection
+fragment has absent/archive/direct ELF tests. The application adapter has a
+checked shared mutex, complete transactions, generic withBus library callbacks,
+and strong owner lifetime; it never begins/ends/reconfigures the app bus.
+
+### #4890 verification
+
+- [x] Physical original-provider RED (real legacy APA102 HOST2 app; providerCalls=0).
+- [x] Complete 140-byte SPI3 capture, zero mismatches, settings/CS witnesses,
+      second client and observed contention on the exact mutex.
+- [x] Invalid configuration, mutex/buffer OOM, empty/rejected operations,
+      adapter release/rebegin and owner lifetime checks on device.
+- [x] Native timeout and buffer-OOM RED -> GREEN, later completion/poll recovery.
+- [x] Durable CLI hardware checks; two settled provider warm cycles retain 0
+      heap, native warm cycle retains 0. Initial SDK/task settling is printed.
+- [x] Matched fbuild bloat and modern IDF5.5.5/P4 provider compile/link.
+- [x] 25 focused Python/link tests, full debug 326 unit + 95 examples, lint,
+      independent production and contention-fix review.
+- [x] Full Python debug suite:1980 passed,47 skipped,2 xfailed; only QEMU
+      smoke failed before compile on daemon startup, then passed verbose debug retry.
+- [x] Canonical firmware restored; GPIO connectivity and legacy RMT pass 3/3
+      scenarios, both payload captures 4/4.
+- [x] Publish focused PR #4896 with evidence and ci-full requested.
+- [ ] Complete stack/master CI integration before closing #4890.
+
+Matched Lolin D32/espressif32@6.13.0: no SPI remains 231094 flash / 21000
+static RAM; native APA102 304118 -> 304170 flash, 23040 static unchanged;
+application Arduino owner 308746 -> 291922 flash, 23128 -> 22796 static.
+The provider drops duplicate native SDK master code, saving 16824 flash and
+332 static bytes. Baseline owner cannot safely share; do not claim two working
+sharing controls. Runtime fixture workloads differ, so do not compare their
+absolute heap totals. Contended show is about 6.2ms including peer traffic.
+Docs: docs/ESP32_SPI_PROVIDER.md. Measurements: .build/4890/bloat/report.md.
+No workflows added. PR: https://github.com/FastLED/FastLED/pull/4896.
+Implementation/local validation is published; stack/master CI is pending.
+#4891 implementation/local verification is published in PR #4897 on
+`feat/esp32-transitive-arduino-lint`, based on `b58cf683f`.
+
+### #4891 verification
+
+- [x] Production Rust include-graph pass integrated into existing whole-project
+      lint; direct save-time checker preserved. No new workflow.
+- [x] Original wrapper/FS.h transitive regression RED -> GREEN. Review added
+      all-entry metadata, compiler search precedence and outside-src wrappers;
+      focused suite passes 26 tests, with genuine RED evidence for each gap.
+- [x] Rust suite: 171 passed, 2 ignored. Full native debug: 326 unit targets
+      and 95 examples passed. Independent review reports no remaining blocker.
+- [x] Real SDK classic/P4 legacy SPI and explicit adapter probes; canonical
+      S3 native USB Serial/JTAG compile/link after explicit SDK/timing imports.
+- [x] Matched fbuild bloat: no SPI 231094 flash/21000 static before and after;
+      native explicit HOST2 APA102 304154/23040 before and after. Attributed
+      symbols identical; equal-length staging paths avoid filename artifacts.
+- [x] Physical canonical AutoResearch classic ESP32 IDF4.4: all 3 RMT scenarios
+      pass, both payload checks 4/4. Canonical image remains on device.
+- [x] Normal `bash lint --cpp` rejects selectively restoring the old FastLED.h
+      Arduino import, reporting the real transitive compile_test.hpp chain.
+      Corrected source restored; full final `bash lint` passes.
+- [x] Publish reviewed stacked PR #4897, request full CI, update issue evidence.
+
+Policy/limits: docs/ESP32_ARDUINO_DEPENDENCY_LINT.md. Local evidence is in
+`.build/4891/evidence/` and `.build/4891/bloat/`. Physical USB evidence is
+separate child #4893. Next implementation child after publication is #4892.
+
+## PR #4706 cache policy continuation
+
+- [x] Refresh live cache and writer inventory.
+- [x] Restrict consumer cache saves to master push/schedule; preserve PR restores where supported.
+- [x] Land fbuild install-cache restore-only fix (FastLED/fbuild#1687).
+- [ ] Verify the consumer writer controls in hosted CI and merge this separate fix.
+- [ ] Bound generation overlap and model every family from real measurements.
+- [ ] Validate budget and complete required CI before merge.

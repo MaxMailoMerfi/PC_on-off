@@ -1,5 +1,27 @@
 # Lessons Learned
 
+- GPIO direction helpers can reset peripheral output routing. On legacy ESP32,
+  enabling output via gpio_set_direction reconnects SIG_GPIO_OUT_IDX. Preserve
+  RMT routing with vendor input/output-enable operations that only change the
+  enable bits, and verify actual loopback bytes after lifecycle changes.
+
+- Treat questions about an unexpected backend as questions first. Confirm the
+  selected implementation and cause before interpreting them as scope changes.
+  A hardware-backed driver silently falling back deserves explicit investigation
+  when the user expects that peripheral to be used.
+
+- Verify the selected peripheral backend in the actual ELF before describing
+  size parity as preserving hardware-driver quality. Older ESP32 SDKs can
+  expose RMT geometry without `SOC_RMT_SUPPORTED`; silently selecting a
+  generic fallback invalidates RMT-versus-RMT conclusions even when the same
+  sketch and toolchain build successfully. Keep failed bring-up probes out
+  of production and retain their evidence separately.
+
+- Keep annotation enforcement in the existing `./lint` path. Before adding
+  SDK provisioning, a CI matrix, or a cache subsystem, test whether a small
+  source parser can reject missing annotations across inactive branches.
+  User requested this simpler approach for FL_NO_EXCEPT on 2026-10-20.
+
 - For WASM viewer fixes, run the compiled reproducer through the actual page
   and worker, then retain and inspect before/after screenshots. Module-level
   WebGL pixel tests do not verify app startup, asset staging or the worker
@@ -514,3 +536,52 @@
   inside return types, default-argument lambdas, or same-line bodies cannot
   excuse an unannotated enclosing function. After deleting a regex exemption,
   verify its remaining call sites as well as the added regression test.
+
+- For header-based size changes, inspect the claimed removed symbols after building. If an incremental image retains impossible old guards, verify with a clean rebuild before publishing the size claim; keep the first result as diagnostic evidence. Use FL_STATIC_ASSERT for portable compile-time regression assertions.
+
+- A native-console hardware test must use the selected backend for both directions. AutoResearch formerly read through fl I/O but replied through Arduino Serial; raw RPC output must use fl::write_bytes to bypass log filtering while honoring console selection. Compare failing hardware behavior with a selective revert before attributing it to an optimization.
+
+- "Legacy-only" means sketches using `FastLED.addLeds<>()`, not
+  `FastLED.add()`. Select the smaller bridge at that API boundary; do not
+  infer legacy use from the ESP32 memory tier or remove Channel API behavior.
+
+- Before changing a shared direct-driver flush policy, audit whether every
+  backend consumes a queue or only its first strip. LPC SCT requires immediate
+  per-strip flushing; opt RMT4 into batched completion with a separate template
+  policy and test both lifecycles.
+
+- Distinguish interrupt-driven output from nonblocking `show()` return when
+  comparing historical backends. Verify both contracts from source and device
+  evidence. READY alone cannot establish a complete waveform: an SDK translator
+  that ends a frame early must propagate an error, and long-transfer validation
+  must inspect output beyond the initial hardware buffer.
+
+- Queue insertion can fail without throwing. Acquire a frame's in-use lease
+  only after insertion succeeds, and reserve destination capacity before moving
+  a batch. Exercise failure with a rejecting memory resource and selectively
+  restore the old insertion order to verify the regression test catches it.
+
+- Reserve the complete encoded frame before clearing or writing it. A vector's
+  failed growth can otherwise create a valid-looking short transmission; keep
+  batch failure sticky even if later strips encode successfully.
+- Refill deadlines must start from hardware launch, using a clock shared by
+  the producer task and ISR. SDK software preload is not a hardware underrun.
+
+- An absolute native-ESP policy includes every ESP32 variant and USB route;
+  do not preserve an Arduino-header probe or serial bridge as a convenience
+  exception. Keep application-owned Arduino calls separate from FastLED's
+  implementation. Native TinyUSB ownership requires disabling Arduino's USB
+  auto-start callbacks and retaining the board's registered USB identity.
+- Validate console IRQ priority with RMT active. Native UART console traffic
+  must use level 1 so RMT's level-3 refill ISR can preempt it. Bidirectional
+  AutoResearch RPC plus physical loopback passed after this priority change;
+  that evidence covers the UART path, not TinyUSB or USB Serial/JTAG hardware.
+- UART write-call atomicity already exists in the shared SDK TX mutex. Preserve
+  complete records in one write; a separate library mutex cannot serialize
+  arbitrary external print fragments. Weak C provider hooks avoid pulling a
+  framework class into native code, while address-only weak vendor-object
+  references can detect a linked owner without assuming its class layout.
+- Check framework lifecycle as well as SDK behavior: Arduino 2.0.3 can crash
+  when Serial.begin replaces a native driver before its HAL mutex exists.
+  Test both initialization orders; preserve native-only fallback behavior.
+- Library footprint changes must work with unmodified supported SDKs. Do not rely on forked framework startup patches or custom package pins for a claimed FastLED saving; stock framework-owned references remain outside the library's control.
